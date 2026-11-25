@@ -120,6 +120,13 @@ func StartBrowser(ctx context.Context, o BrowserOptions) (*Browser, error) {
 			return false, ctx.Err()
 		}
 	}
+	// Start Chromium before anything else. If a later call found no
+	// browser, chromedp would start a second one on the same context, and
+	// that panics when either exits.
+	if err := chromedp.Do(tabCtx); err != nil {
+		b.cancel()
+		return nil, fmt.Errorf("start chromium: %w", err)
+	}
 	frames := chromedp.Events(tabCtx, page.ScreencastFrame)
 	loads := chromedp.Events(tabCtx, page.LoadEventFired)
 	err := chromedp.Do(tabCtx,

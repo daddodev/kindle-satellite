@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"testing"
 	"time"
@@ -31,9 +32,15 @@ kindle.addEventListener("state", () => {
 })
 </script>`
 
+// chromium returns the first browser on PATH that runs. Some systems have
+// a chromium-browser that only says to install a snap.
 func chromium(t *testing.T) string {
-	for _, name := range []string{"chromium", "chromium-browser", "google-chrome"} {
-		if p, err := exec.LookPath(name); err == nil {
+	for _, name := range []string{"chromium", "chromium-browser", "google-chrome", "google-chrome-stable"} {
+		p, err := exec.LookPath(name)
+		if err != nil {
+			continue
+		}
+		if err := exec.Command(p, "--version").Run(); err == nil {
 			return p
 		}
 	}
@@ -52,7 +59,9 @@ func TestBrowser(t *testing.T) {
 	commands := make(chan Command, 4)
 	size := image.Pt(300, 400)
 	b, err := StartBrowser(ctx, BrowserOptions{
-		Path: path, URL: srv.URL, Size: size, Commands: commands,
+		// CI runners do not let Chromium create the user namespaces its
+		// sandbox needs.
+		Path: path, NoSandbox: os.Getenv("CI") != "", URL: srv.URL, Size: size, Commands: commands,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
@@ -122,4 +131,24 @@ func TestBrowser(t *testing.T) {
 	if img.GrayAt(10, 300).Y != 0xff {
 		t.Fatalf("bottom half changed: %v", img.GrayAt(10, 300))
 	}
+}
+
+// A browser that exits at once must fail StartBrowser, not panic: a second
+// start on the same chromedp context closed a closed channel.
+func TestBrowserThatExits(t *testing.T) {
+	exits, err := exec.LookPath("true")
+	if err != nil {
+		t.Skip("no true in PATH")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	b, err := StartBrowser(ctx, BrowserOptions{
+		Path: exits, URL: "about:blank", Size: image.Pt(10, 10),
+		Commands: make(chan Command), Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err == nil {
+		b.Close()
+		t.Fatal("started a browser that exits")
+	}
+	time.Sleep(200 * time.Millisecond)
 }
