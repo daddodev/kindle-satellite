@@ -1,0 +1,20 @@
+renderer:
+  url: wss://kindle.example.org/v1/kindle
+  # The token the renderer expects; the same value as its token_file.
+  token_file: /mnt/us/satellite/token
+
+display:
+  # fbink: /mnt/us/libkh/bin/fbink   # found automatically in the usual places
+
+touch:
+  # device: /dev/input/event1         # found automatically
+  swap_xy: false
+  invert_x: false
+  invert_y: false
+
+power:
+  # On battery, sleep after this long without a touch. 0 stays awake.
+  idle_sleep: 3m
+  # While asleep, wake this often to update the panel. 0 waits for the
+  # power button.
+  wake_every: 15m

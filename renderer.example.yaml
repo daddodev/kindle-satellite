@@ -1,0 +1,28 @@
+listen: ":8080"
+# The token the Kindle sends. RENDERER_KINDLE_TOKEN overrides it.
+token_file: /run/secrets/kindle-token
+
+page:
+  url: https://dashboard.example.org/?device=kindle
+  # Used until the Kindle reports its screen: PW3 and PW4 are 1072x1448.
+  width: 1072
+  height: 1448
+
+browser:
+  # path: /usr/bin/chromium
+  no_sandbox: false
+
+frames:
+  quiet: 200ms
+  max_wait: 1s
+  full_refresh_every: 30
+
+# Leave url empty to run without Home Assistant.
+mqtt:
+  url: tcp://mqtt.example.org:1883
+  username: kindle
+  # RENDERER_MQTT_PASSWORD overrides it.
+  password_file: /run/secrets/mqtt-password
+  discovery_prefix: homeassistant
+  device_id: kindle_satellite
+  device_name: Kindle

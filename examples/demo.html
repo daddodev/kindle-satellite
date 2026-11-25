@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>Kindle</title>
+<style>
+    :root {
+        --ink: #000;
+        --paper: #fff;
+        --gray: #888;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+        margin: 0;
+        height: 100%;
+        background: var(--paper);
+        color: var(--ink);
+        font: 32px/1.3 system-ui, sans-serif;
+        user-select: none;
+        touch-action: none;
+    }
+    main {
+        display: grid;
+        gap: 32px;
+        padding: 48px;
+        height: 100%;
+        align-content: start;
+    }
+    header { display: flex; justify-content: space-between; align-items: baseline; }
+    #clock { font-size: 120px; font-weight: 700; line-height: 1; }
+    #battery { font-size: 36px; }
+    section { border: 4px solid var(--ink); border-radius: 24px; padding: 32px; }
+    h2 { margin: 0 0 24px; font-size: 36px; }
+    #light {
+        position: relative;
+        height: 120px;
+        border: 4px solid var(--ink);
+        border-radius: 16px;
+        overflow: hidden;
+    }
+    #light-fill { position: absolute; inset: 0 auto 0 0; background: var(--ink); }
+    #light-label {
+        position: absolute; inset: 0;
+        display: grid; place-items: center;
+        font-size: 44px; font-weight: 700;
+        mix-blend-mode: difference; color: #fff;
+    }
+    .buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+    button {
+        font: inherit; font-weight: 700;
+        height: 140px;
+        border: 4px solid var(--ink); border-radius: 16px;
+        background: var(--paper); color: var(--ink);
+    }
+    button:active { background: var(--ink); color: var(--paper); }
+    #pages { font-size: 28px; color: var(--gray); }
+    #asleep { display: none; }
+    .kindle-asleep main { display: none; }
+    .kindle-asleep #asleep {
+        display: grid; place-items: center; height: 100%;
+        font-size: 64px; font-weight: 700;
+    }
+</style>
+</head>
+<body>
+<main>
+    <header>
+        <div id="clock">--:--</div>
+        <div id="battery">Batteria --</div>
+    </header>
+    <section>
+        <h2>Luce frontale</h2>
+        <div id="light"><div id="light-fill"></div><div id="light-label">--</div></div>
+    </section>
+    <section>
+        <h2>Tocchi</h2>
+        <div class="buttons">
+            <button id="count">Premuto 0</button>
+            <button id="sleep">Pausa</button>
+        </div>
+        <p id="pages">Scorri con due dita: pagina 1</p>
+    </section>
+</main>
+<div id="asleep">In pausa</div>
+<script>
+    const $ = (id) => document.getElementById(id)
+    const kindle = window.kindle
+
+    // Update once a minute on the minute, so the clock costs one refresh.
+    function tick() {
+        $("clock").textContent = new Date().toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" })
+        setTimeout(tick, 60000 - (Date.now() % 60000))
+    }
+    tick()
+
+    let light = 0
+    function showLight(percent) {
+        light = percent
+        $("light-fill").style.width = percent + "%"
+        $("light-label").textContent = percent + " %"
+    }
+    function render(state) {
+        if (!state) return
+        const charging = state.charging ? " in carica" : ""
+        $("battery").textContent = state.battery == null ? "Batteria --" : `Batteria ${state.battery} %${charging}`
+        if (state.light != null && !dragging) showLight(state.light)
+    }
+    kindle?.addEventListener("state", (e) => render(e.detail))
+    render(kindle?.state)
+
+    // Drag across the bar to set the light; the Kindle follows on release.
+    let dragging = false
+    const bar = $("light")
+    function percentAt(x) {
+        const r = bar.getBoundingClientRect()
+        return Math.round(Math.min(1, Math.max(0, (x - r.left) / r.width)) * 10) * 10
+    }
+    bar.addEventListener("pointerdown", (e) => {
+        dragging = true
+        bar.setPointerCapture(e.pointerId)
+        showLight(percentAt(e.clientX))
+    })
+    bar.addEventListener("pointermove", (e) => {
+        if (dragging) showLight(percentAt(e.clientX))
+    })
+    bar.addEventListener("pointerup", () => {
+        dragging = false
+        kindle?.setLight(light)
+    })
+
+    let count = 0
+    $("count").addEventListener("click", () => {
+        $("count").textContent = `Premuto ${++count}`
+    })
+    $("sleep").addEventListener("click", () => kindle?.sleep())
+
+    // Two-finger horizontal swipe.
+    let page = 1
+    let start = null
+    document.addEventListener("touchstart", (e) => {
+        if (e.touches.length === 2) start = e.touches[0].clientX
+    })
+    document.addEventListener("touchend", (e) => {
+        if (start == null || e.touches.length > 0) return
+        const dx = e.changedTouches[0].clientX - start
+        start = null
+        if (Math.abs(dx) < 150) return
+        page = Math.max(1, page + (dx < 0 ? 1 : -1))
+        $("pages").textContent = `Scorri con due dita: pagina ${page}`
+    })
+</script>
+</body>
+</html>
