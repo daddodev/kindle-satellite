@@ -18,6 +18,7 @@ import (
 
 	"kindle-satellite/internal/config"
 	"kindle-satellite/internal/hadevice"
+	"kindle-satellite/internal/mcpserver"
 	"kindle-satellite/internal/protocol"
 	"kindle-satellite/internal/render"
 )
@@ -48,6 +49,14 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	mcpToken, err := cfg.MCP.Token()
+	if err != nil {
+		return err
+	}
+	storage, err := cfg.Page.Storage()
+	if err != nil {
+		return err
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -58,6 +67,8 @@ func run() error {
 		NoSandbox: cfg.Browser.NoSandbox,
 		URL:       cfg.Page.URL,
 		Size:      image.Pt(cfg.Page.Width, cfg.Page.Height),
+		Scale:     cfg.Page.Scale,
+		Storage:   storage,
 		Commands:  commands,
 		Log:       log,
 	})
@@ -67,7 +78,17 @@ func run() error {
 	defer browser.Close()
 	log.Info("page loaded", "url", cfg.Page.URL)
 
-	publish := func(render.Status) {}
+	var publishers []func(render.Status)
+	// Without Home Assistant the tool sets the interval directly; with it,
+	// through Home Assistant's retained topic, so both agree.
+	setRefresh := func(d time.Duration) error {
+		select {
+		case commands <- render.Command{Type: "refresh", Refresh: d}:
+			return nil
+		case <-time.After(5 * time.Second):
+			return errors.New("renderer busy")
+		}
+	}
 	if cfg.MQTT.URL != "" {
 		password, err := cfg.MQTT.Password()
 		if err != nil {
@@ -87,7 +108,24 @@ func run() error {
 			return fmt.Errorf("mqtt: %w", err)
 		}
 		defer dev.Close()
-		publish = dev.Publish
+		publishers = append(publishers, dev.Publish)
+		setRefresh = dev.SetRefresh
+	}
+	var tools *mcpserver.Server
+	if mcpToken != "" {
+		tools = mcpserver.New(mcpserver.Options{
+			Token:      mcpToken,
+			Home:       cfg.Page.URL,
+			Page:       browser,
+			SetRefresh: setRefresh,
+			Log:        log,
+		})
+		publishers = append(publishers, tools.Publish)
+	}
+	publish := func(s render.Status) {
+		for _, p := range publishers {
+			p(s)
+		}
 	}
 
 	r := render.New(render.Options{
@@ -99,9 +137,13 @@ func run() error {
 		Quiet:            cfg.Frames.Quiet,
 		MaxWait:          cfg.Frames.MaxWait,
 		FullRefreshEvery: cfg.Frames.FullRefreshEvery,
+		Refresh:          cfg.Kindle.RefreshEvery,
 	})
 	mux := http.NewServeMux()
 	mux.Handle(protocol.Path, r)
+	if tools != nil {
+		mux.Handle("/mcp", tools)
+	}
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Write([]byte("ok\n"))
 	})

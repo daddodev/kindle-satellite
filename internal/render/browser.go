@@ -13,7 +13,10 @@ import (
 	"image/png"
 	"iter"
 	"log/slog"
+	"math"
+	"net/url"
 	"sync"
+	"time"
 
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/input"
@@ -29,9 +32,11 @@ var kindleJS string
 
 // Command is a request from the page or from Home Assistant.
 type Command struct {
-	// Type is "light", "sleep" or "wake".
-	Type  string `json:"type"`
-	Light int    `json:"light"`
+	// Type is "light", "sleep", "wake" or "refresh". The page cannot send
+	// "refresh": Refresh comes only from Home Assistant.
+	Type    string        `json:"type"`
+	Light   int           `json:"light"`
+	Refresh time.Duration `json:"-"`
 }
 
 // PageState is what window.kindle.state holds.
@@ -53,13 +58,15 @@ type Browser struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	log    *slog.Logger
-	url    string
+	// scale is CSS pixels to screen pixels.
+	scale float64
 
 	changes chan struct{}
 	// states wakes sendStates after the state changed or a page loaded.
 	states chan struct{}
 
 	mu    sync.Mutex
+	url   string
 	size  image.Point
 	last  []byte
 	state []byte
@@ -72,7 +79,12 @@ type BrowserOptions struct {
 	// that containers often lack.
 	NoSandbox bool
 	URL       string
-	Size      image.Point
+	// Size is the screen in its own pixels; Scale is CSS pixels to those.
+	Size  image.Point
+	Scale float64
+	// Storage is set in localStorage for URL's origin before each of its
+	// documents runs.
+	Storage map[string]string
 	// Commands gets what the page asks through window.kindle.
 	Commands chan<- Command
 	Log      *slog.Logger
@@ -101,6 +113,7 @@ func StartBrowser(ctx context.Context, o BrowserOptions) (*Browser, error) {
 			cancelAlloc()
 		},
 		log:     o.Log,
+		scale:   max(1, o.Scale),
 		url:     o.URL,
 		changes: make(chan struct{}, 1),
 		states:  make(chan struct{}, 1),
@@ -127,13 +140,26 @@ func StartBrowser(ctx context.Context, o BrowserOptions) (*Browser, error) {
 		b.cancel()
 		return nil, fmt.Errorf("start chromium: %w", err)
 	}
+	scripts := []string{kindleJS}
+	if len(o.Storage) > 0 {
+		s, err := storageScript(o.URL, o.Storage)
+		if err != nil {
+			b.cancel()
+			return nil, err
+		}
+		scripts = append(scripts, s)
+	}
 	frames := chromedp.Events(tabCtx, page.ScreencastFrame)
 	loads := chromedp.Events(tabCtx, page.LoadEventFired)
 	err := chromedp.Do(tabCtx,
 		chromedp.ExposeFunc("__kindleCommand", command),
 		chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
-			_, err := chromedp.Call(ctx, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{Source: kindleJS})
-			return err
+			for _, s := range scripts {
+				if _, err := chromedp.Call(ctx, page.AddScriptToEvaluateOnNewDocument, page.AddScriptToEvaluateOnNewDocumentParams{Source: s}); err != nil {
+					return err
+				}
+			}
+			return nil
 		}),
 		b.emulate(o.Size),
 		chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
@@ -155,14 +181,64 @@ func StartBrowser(ctx context.Context, o BrowserOptions) (*Browser, error) {
 		return nil, err
 	}
 	if err := chromedp.Do(tabCtx, chromedp.Navigate(o.URL)); err != nil {
-		// The page may come up later; Reload retries.
 		o.Log.Warn("page did not load", "url", o.URL, "err", err)
+		go b.retry(o.URL)
 	}
 	return b, nil
 }
 
+// retry loads u every half minute until it loads or another page replaces
+// it, for a page whose server was down when the renderer started.
+func (b *Browser) retry(u string) {
+	t := time.NewTicker(30 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-b.ctx.Done():
+			return
+		case <-t.C:
+		}
+		if b.URL() != u {
+			return
+		}
+		if err := chromedp.Do(b.ctx, chromedp.Navigate(u)); err == nil {
+			b.log.Info("page loaded", "url", u)
+			return
+		}
+	}
+}
+
+// storageScript sets items in localStorage when the document is on the
+// origin of pageURL. Sandboxed frames have an opaque origin and never match.
+func storageScript(pageURL string, items map[string]string) (string, error) {
+	u, err := url.Parse(pageURL)
+	if err != nil || u.Host == "" {
+		return "", fmt.Errorf("page url %q has no origin for local storage", pageURL)
+	}
+	origin, err := json.Marshal(u.Scheme + "://" + u.Host)
+	if err != nil {
+		return "", err
+	}
+	values, err := json.Marshal(items)
+	if err != nil {
+		return "", err
+	}
+	return `if (location.origin === ` + string(origin) + `) {
+	try {
+		for (const [k, v] of Object.entries(` + string(values) + `)) localStorage.setItem(k, v)
+	} catch {}
+}`, nil
+}
+
+// css is the page's size in CSS pixels. It rounds up, and Capture crops
+// what lies past the screen.
+func (b *Browser) css(size image.Point) image.Point {
+	return image.Pt(int(math.Ceil(float64(size.X)/b.scale)), int(math.Ceil(float64(size.Y)/b.scale)))
+}
+
 func (b *Browser) emulate(size image.Point) chromedp.Action[chromedp.Void] {
-	return chromedp.EmulateViewport(int64(size.X), int64(size.Y), chromedp.EmulatePortrait, chromedp.EmulateTouch,
+	css := b.css(size)
+	return chromedp.EmulateViewport(int64(css.X), int64(css.Y), chromedp.EmulateScale(b.scale), chromedp.EmulatePortrait, chromedp.EmulateTouch,
 		func(_ *emulation.SetDeviceMetricsOverrideParams, p *emulation.SetTouchEmulationEnabledParams) {
 			p.MaxTouchPoints = 5
 		})
@@ -245,6 +321,8 @@ func (b *Browser) Capture() (*image.Gray, error) {
 			return Gray(img), nil
 		}
 	}
+	// With a fractional scale the page can be a pixel larger than the
+	// screen; the screencast would shrink that, so take a screenshot.
 	res, err := chromedp.Call(b.ctx, page.CaptureScreenshot, page.CaptureScreenshotParams{
 		Format:      page.CaptureScreenshotFormatPng,
 		FromSurface: new(true),
@@ -256,7 +334,15 @@ func (b *Browser) Capture() (*image.Gray, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Gray(img), nil
+	g := Gray(img)
+	if r := (image.Rectangle{Max: size}); g.Bounds() != r && r.In(g.Bounds()) {
+		crop := image.NewGray(r)
+		for y := range size.Y {
+			copy(crop.Pix[y*crop.Stride:y*crop.Stride+size.X], g.Pix[y*g.Stride:])
+		}
+		g = crop
+	}
+	return g, nil
 }
 
 // Resize changes the page to the Kindle's screen size.
@@ -273,7 +359,7 @@ func (b *Browser) Resize(size image.Point) error {
 	return b.screencast(size)
 }
 
-// Touch replays the fingers down on the Kindle. prev is how many were
+// Touch replays the fingers down on the Kindle, in screen pixels. prev is how many were
 // down before; Chromium works out which fingers moved, pressed or lifted.
 func (b *Browser) Touch(pts []protocol.Point, prev int) error {
 	p := input.DispatchTouchEventParams{TouchPoints: []*input.TouchPoint{}}
@@ -286,7 +372,7 @@ func (b *Browser) Touch(pts []protocol.Point, prev int) error {
 		p.Type = input.DispatchTouchEventTypeTouchMove
 	}
 	for _, pt := range pts {
-		p.TouchPoints = append(p.TouchPoints, &input.TouchPoint{X: float64(pt.X), Y: float64(pt.Y), ID: new(float64(pt.ID))})
+		p.TouchPoints = append(p.TouchPoints, &input.TouchPoint{X: float64(pt.X) / b.scale, Y: float64(pt.Y) / b.scale, ID: new(float64(pt.ID))})
 	}
 	_, err := chromedp.Call(b.ctx, input.DispatchTouchEvent, p)
 	return err
@@ -336,9 +422,29 @@ func (b *Browser) sendStates() {
 	}
 }
 
-// Reload loads the page again, for a page that failed to load.
-func (b *Browser) Reload() error {
-	return chromedp.Do(b.ctx, chromedp.Navigate(b.url))
+// URL is the page the tab shows, or last tried to.
+func (b *Browser) URL() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.url
+}
+
+// Navigate shows another page. It returns once the page loaded or failed
+// to; the tab keeps the new URL either way.
+func (b *Browser) Navigate(ctx context.Context, u string) error {
+	b.mu.Lock()
+	b.url = u
+	b.mu.Unlock()
+	// Run under the tab's context: cancelling one passed to chromedp
+	// closes the tab. ctx only bounds the wait.
+	done := make(chan error, 1)
+	go func() { done <- chromedp.Do(b.ctx, chromedp.Navigate(u)) }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (b *Browser) Close() { b.cancel() }

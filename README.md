@@ -42,14 +42,14 @@ is a page that uses every Kindle control; point `page.url` at it with a
 
 Copy [renderer.example.yaml](renderer.example.yaml). The token in
 `token_file` is the shared secret the Kindle sends (`openssl rand -hex 24`).
-Environment variables override the secret files: `RENDERER_KINDLE_TOKEN`
-and `RENDERER_MQTT_PASSWORD`.
+Environment variables override the secret files: `RENDERER_KINDLE_TOKEN`,
+`RENDERER_MQTT_PASSWORD` and `RENDERER_MCP_TOKEN`.
 
 In the container:
 
 - The image runs `renderer -config /etc/renderer/renderer.yaml` as UID
-  1000 and listens on 8080: the Kindle connects to `/v1/kindle`, probes
-  use `/healthz`.
+  1000 and listens on 8080: the Kindle connects to `/v1/kindle`, an
+  assistant to `/mcp`, probes use `/healthz`.
 - Set `browser.no_sandbox: true` unless the pod may create user
   namespaces; Chromium's sandbox needs them.
 - Set `TZ` (for example `Europe/Berlin`): the page's clock uses the
@@ -70,8 +70,17 @@ panel flashes once to clear ghosting.
 ## The page
 
 The renderer opens the page at the Kindle's resolution (1072×1448 on a
-PW3/PW4), with touch emulation and `prefers-reduced-motion: reduce`. Each
-document gets `window.kindle`:
+PW3/PW4), with touch emulation and `prefers-reduced-motion: reduce`.
+`page.scale` sets the device pixel ratio: at 2 the page is 536×724 CSS
+pixels and its text is readable on the 300 ppi panel. Frames stay at the
+panel's resolution.
+
+`page.local_storage` maps localStorage keys to files holding their values.
+The renderer sets them before each document on the origin of `page.url`
+runs, so a page that keeps its sign-in token there starts signed in.
+Other origins, including sandboxed frames, never get them.
+
+Each document gets `window.kindle`:
 
 | | |
 | --- | --- |
@@ -103,9 +112,68 @@ through MQTT discovery and keeps it updated:
 | `light.<device_id>_frontlight` | front light with brightness |
 | `button.<device_id>_sleep` | sleep now |
 | `button.<device_id>_wake` | wake: at once if awake, at the next scheduled wake if suspended |
+| `number.<device_id>_refresh` | refresh interval in minutes; 0 keeps the Kindle awake |
 
 The entities are unavailable while the renderer is down. A light change
 made while the Kindle is suspended is applied when it next wakes.
+
+The refresh interval starts at `kindle.refresh_every` (default `0s`).
+At 0 the Kindle never sleeps on its own and the panel changes as soon as
+the page does. A longer interval lets it sleep after `power.idle_sleep`
+without a touch on battery and wake that often. Home Assistant publishes
+the value retained, so it survives a renderer restart. Setting 0 while
+the Kindle is suspended keeps it awake from its next scheduled wake.
+
+## MCP
+
+With `mcp.token_file` set, `/mcp` serves MCP over Streamable HTTP for
+clients that send `Authorization: Bearer <token>`:
+
+| Tool | |
+| --- | --- |
+| `status` | awake, asleep or offline, battery, light, refresh interval, screen size, current and default URL |
+| `screenshot` | the page as the renderer draws it for the panel, a grayscale PNG |
+| `open_url` | show an `http(s)` URL; without one, go back to `page.url` |
+| `set_refresh` | refresh interval in minutes, 0 to 1440 |
+
+`open_url` refuses `file:` and other schemes, since the renderer's secrets
+are files. The page it opens can reach whatever the renderer's network
+can. The URL resets to `page.url` when the renderer restarts. With Home
+Assistant, `set_refresh` publishes to the number's retained topic, so the
+two agree.
+
+### MyAss
+
+MyAss's web UI in kiosk e-ink mode works as the page, signed in as a
+device from the core's config:
+
+```yaml
+# core.yaml
+devices:
+  - id: kindle_satellite
+    name: Kindle
+    room: living_room
+    shared: true
+    token_sha256: "<sha256 of the token>"
+    sessions: [app]
+    capabilities: [display, agent.status]
+mcp_servers:
+  kindle:
+    type: http
+    url: https://kindle.example.org/mcp
+    headers_from:
+      Authorization: KINDLE_MCP_AUTHORIZATION # "Bearer <mcp token>"
+```
+
+```yaml
+# renderer.yaml
+page:
+  url: https://myass.example.org/?kiosk=1&eink=1
+  scale: 2
+  local_storage:
+    # {"token":"<token>","deviceId":"kindle_satellite"}
+    myass.login: /etc/renderer/secrets/myass-login
+```
 
 ## Kindle
 
@@ -130,11 +198,12 @@ its own.
 
 - The power button, `kindle.sleep()`, the Home Assistant button, or
   `power.idle_sleep` without a touch while on battery put the Kindle to
-  sleep. The page's sleep screen stays on the panel.
-- powerd suspends about a minute later. The Kindle sets an RTC alarm for
-  `power.wake_every`, wakes, reconnects, takes the current page and a
-  pending light change, and suspends again, unless Home Assistant asked it
-  to wake.
+  sleep. Idle sleep applies only while the refresh interval is not 0. The
+  page's sleep screen stays on the panel.
+- powerd suspends about a minute later. With a refresh interval, the
+  Kindle sets an RTC alarm for it, wakes, reconnects, takes the current
+  page and a pending light change, and suspends again, unless Home
+  Assistant asked it to wake. With 0 it sleeps until the power button.
 - The power button wakes it. Touch does not wake a suspended Kindle.
 
 ### Deploy over Wi-Fi
@@ -166,6 +235,7 @@ messages are JSON:
 | → Kindle | `set_light` | front light in percent |
 | → Kindle | `sleep` | suspend; the sleep screen is drawn |
 | → Kindle | `stay` | after a timer wake, stay awake |
+| → Kindle | `set_refresh` | refresh interval in seconds, after each hello; 0 means no idle sleep and no wake alarm |
 
 Frames are binary messages: a 14-byte header (version, waveform, seq, x,
 y, width, height, big-endian) and the PNG, which the Kindle hands to FBInk

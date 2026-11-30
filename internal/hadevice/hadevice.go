@@ -1,6 +1,6 @@
 // Package hadevice makes the Kindle a Home Assistant device through MQTT
-// discovery: battery, charging, status, the front light, and Sleep and
-// Wake buttons.
+// discovery: battery, charging, status, the front light, the refresh
+// interval, and Sleep and Wake buttons.
 package hadevice
 
 import (
@@ -46,6 +46,8 @@ type state struct {
 	Battery  *int   `json:"battery"`
 	Charging bool   `json:"charging"`
 	Light    *int   `json:"light"`
+	// RefreshEvery is in minutes.
+	RefreshEvery int `json:"refresh_every"`
 }
 
 func Connect(o Options) (*Device, error) {
@@ -85,6 +87,7 @@ func (d *Device) onConnect(c mqtt.Client) {
 		d.base + "/light/brightness/set": d.onBrightness,
 		d.base + "/sleep/press":          d.onButton("sleep"),
 		d.base + "/wake/press":           d.onButton("wake"),
+		d.base + "/refresh/set":          d.onRefresh,
 	}
 	for topic, h := range subs {
 		if t := c.Subscribe(topic, 1, h); t.Wait() && t.Error() != nil {
@@ -132,7 +135,7 @@ func (d *Device) publisher() {
 }
 
 func (d *Device) publish(s render.Status) {
-	st := state{Status: s.State, Charging: s.Device.Charging}
+	st := state{Status: s.State, Charging: s.Device.Charging, RefreshEvery: int(s.Refresh / time.Minute)}
 	if s.Known {
 		light := s.Device.Light
 		st.Light = &light
@@ -164,6 +167,29 @@ func (d *Device) onBrightness(_ mqtt.Client, m mqtt.Message) {
 		return
 	}
 	d.send(render.Command{Type: "light", Light: n})
+}
+
+// onRefresh takes the refresh interval in minutes. Home Assistant
+// publishes it retained, so the renderer gets it back after a restart.
+func (d *Device) onRefresh(_ mqtt.Client, m mqtt.Message) {
+	n, err := strconv.ParseFloat(strings.TrimSpace(string(m.Payload())), 64)
+	if err != nil || n < 0 {
+		d.o.Log.Warn("mqtt refresh", "payload", string(m.Payload()))
+		return
+	}
+	d.send(render.Command{Type: "refresh", Refresh: time.Duration(n * float64(time.Minute))})
+}
+
+// SetRefresh sets the refresh interval as Home Assistant would: retained on
+// the command topic, so a reconnect brings back this value, not an older
+// one. The renderer hears it through onRefresh.
+func (d *Device) SetRefresh(every time.Duration) error {
+	payload := strconv.FormatFloat(every.Minutes(), 'f', -1, 64)
+	t := d.client.Publish(d.base+"/refresh/set", 1, true, payload)
+	if !t.WaitTimeout(10 * time.Second) {
+		return fmt.Errorf("mqtt: publish timed out")
+	}
+	return t.Error()
 }
 
 func (d *Device) onButton(kind string) mqtt.MessageHandler {
@@ -235,6 +261,18 @@ func (d *Device) discovery() map[string][]byte {
 			"brightness_command_topic", d.base+"/light/brightness/set",
 			"brightness_scale", 100,
 			"on_command_type", "brightness"),
+		"number/refresh": with(common("refresh", "Intervallo di aggiornamento"),
+			"state_topic", stateTopic,
+			"value_template", "{{ value_json.refresh_every }}",
+			"command_topic", d.base+"/refresh/set",
+			"retain", true,
+			"min", 0,
+			"max", 1440,
+			"step", 1,
+			"mode", "box",
+			"unit_of_measurement", "min",
+			"entity_category", "config",
+			"icon", "mdi:timer-refresh"),
 		"button/sleep": with(common("sleep", "Metti in pausa"),
 			"command_topic", d.base+"/sleep/press",
 			"icon", "mdi:sleep"),

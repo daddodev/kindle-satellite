@@ -217,7 +217,7 @@ func (r *rig) status() render.Status {
 	return r.statuses[len(r.statuses)-1]
 }
 
-func start(t *testing.T, idle time.Duration) *rig {
+func start(t *testing.T, idle, refresh time.Duration) *rig {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	if testing.Verbose() {
@@ -236,6 +236,7 @@ func start(t *testing.T, idle time.Duration) *rig {
 			r.mu.Unlock()
 		},
 		Quiet: 20 * time.Millisecond, MaxWait: 100 * time.Millisecond, FullRefreshEvery: 30,
+		Refresh: refresh,
 	})
 	var mu sync.Mutex
 	var cancelConn context.CancelFunc
@@ -264,7 +265,7 @@ func start(t *testing.T, idle time.Duration) *rig {
 		URL: "ws" + strings.TrimPrefix(srv.URL, "http") + protocol.Path, Token: "secret",
 		Display: r.panel, Device: r.device, Power: r.power, Log: log,
 		Touches: r.touches, Presses: r.presses, PowerEvents: r.events,
-		IdleSleep: idle, WakeEvery: 15 * time.Minute,
+		IdleSleep: idle,
 	}
 	go c.Run(ctx)
 	return r
@@ -278,7 +279,7 @@ func (w *testWriter) Write(b []byte) (int, error) {
 }
 
 func TestStreamsChangesAndTouches(t *testing.T) {
-	r := start(t, 0)
+	r := start(t, 0, 0)
 	eventually(t, "first frame", func() bool {
 		f, n := r.panel.last()
 		return n == 1 && f.mode == protocol.Full && f.rect == image.Rectangle{Max: size}
@@ -320,7 +321,7 @@ func TestStreamsChangesAndTouches(t *testing.T) {
 }
 
 func TestPowerButtonSleepsAfterSleepScreen(t *testing.T) {
-	r := start(t, 0)
+	r := start(t, 0, 0)
 	// The page takes longer than the quiet period to draw its sleep
 	// screen, and a finger is still down when the button is pressed.
 	r.page.sleepDelay = 300 * time.Millisecond
@@ -352,7 +353,7 @@ func TestPowerButtonSleepsAfterSleepScreen(t *testing.T) {
 }
 
 func TestIdleSleepAndTimerWake(t *testing.T) {
-	r := start(t, 150*time.Millisecond)
+	r := start(t, 150*time.Millisecond, 15*time.Minute)
 	eventually(t, "idle sleep", func() bool { return r.power.has("sleep") })
 
 	// powerd suspends with an alarm, and the alarm wakes the Kindle.
@@ -378,7 +379,7 @@ func TestIdleSleepAndTimerWake(t *testing.T) {
 }
 
 func TestReconnectWhileAsleepStaysAsleep(t *testing.T) {
-	r := start(t, 0)
+	r := start(t, 0, 0)
 	eventually(t, "first frame", func() bool { _, n := r.panel.last(); return n == 1 })
 	r.presses <- struct{}{}
 	eventually(t, "sleep", func() bool { return r.power.has("sleep") })
@@ -397,4 +398,27 @@ func TestReconnectWhileAsleepStaysAsleep(t *testing.T) {
 	if r.power.has("wake") {
 		t.Fatal("Kindle woke on reconnect")
 	}
+}
+
+func TestZeroRefreshStaysAwake(t *testing.T) {
+	r := start(t, 100*time.Millisecond, 0)
+	eventually(t, "first frame", func() bool { _, n := r.panel.last(); return n == 1 })
+	time.Sleep(300 * time.Millisecond)
+	if r.power.has("sleep") {
+		t.Fatal("idle sleep with refresh 0")
+	}
+
+	// Home Assistant sets an interval: the Kindle sleeps when idle and
+	// sets its alarm to the interval.
+	r.commands <- render.Command{Type: "refresh", Refresh: 20 * time.Minute}
+	eventually(t, "refresh status", func() bool { return r.status().Refresh == 20*time.Minute })
+	eventually(t, "idle sleep", func() bool { return r.power.has("sleep") })
+	r.events <- power.ReadyToSuspend
+	eventually(t, "alarm", func() bool { return r.power.has("alarm 20m0s") })
+
+	// Back to 0 while suspended: the next timer wake stays awake.
+	r.commands <- render.Command{Type: "refresh"}
+	r.events <- power.Resumed
+	eventually(t, "stay", func() bool { return r.power.has("wake") })
+	eventually(t, "awake status", func() bool { return r.status().State == "awake" })
 }

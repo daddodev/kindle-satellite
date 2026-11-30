@@ -31,6 +31,9 @@ type Status struct {
 	Device protocol.Device
 	// Known says Device came from the Kindle.
 	Known bool
+	// Refresh is how often a sleeping Kindle wakes to update the panel;
+	// zero keeps it awake.
+	Refresh time.Duration
 }
 
 type Options struct {
@@ -44,6 +47,8 @@ type Options struct {
 
 	Quiet, MaxWait   time.Duration
 	FullRefreshEvery int
+	// Refresh is the refresh interval until a "refresh" command changes it.
+	Refresh time.Duration
 }
 
 const (
@@ -60,6 +65,9 @@ const (
 	// cleanupAfter is the pause after the last finger lifts before the
 	// two-level frames drawn during the touch get a 16-level refresh.
 	cleanupAfter = 400 * time.Millisecond
+	// minRefresh is the shortest refresh interval besides zero; powerd
+	// needs about a minute to suspend.
+	minRefresh = time.Minute
 )
 
 // Renderer serves the Kindle's WebSocket and streams the page to it.
@@ -227,13 +235,14 @@ type loop struct {
 	timerWake    bool
 	pendingWake  bool
 	pendingLight *int
+	refresh      time.Duration
 
 	quiet, maxWait, cleanup, sleepBy, sleepMin, timerBy alarm
 }
 
 // Run streams the page until ctx ends.
 func (r *Renderer) Run(ctx context.Context) error {
-	l := &loop{Renderer: r}
+	l := &loop{Renderer: r, refresh: r.o.Refresh}
 	l.publish()
 	for {
 		select {
@@ -315,6 +324,7 @@ func (l *loop) connect(k *kindle) {
 		l.sendMsg(protocol.Message{Type: protocol.TypeSetLight, Light: l.pendingLight})
 		l.pendingLight = nil
 	}
+	l.sendRefresh()
 	l.publish()
 	// Give the page a quiet period to react to the new state first.
 	l.changed()
@@ -373,7 +383,7 @@ func (l *loop) handle(in inbound) {
 }
 
 func (l *loop) command(c Command) {
-	l.o.Log.Info("command", "type", c.Type, "light", c.Light)
+	l.o.Log.Info("command", "type", c.Type, "light", c.Light, "refresh", c.Refresh)
 	switch c.Type {
 	case "light":
 		light := min(100, max(0, c.Light))
@@ -391,7 +401,25 @@ func (l *loop) command(c Command) {
 			// A suspended Kindle hears it at its next scheduled wake.
 			l.pendingWake = true
 		}
+	case "refresh":
+		l.refresh = max(0, c.Refresh)
+		if l.refresh > 0 && l.refresh < minRefresh {
+			l.refresh = minRefresh
+		}
+		l.o.Log.Info("refresh interval", "every", l.refresh)
+		// A suspended Kindle gets it at its next scheduled wake. Zero asks
+		// for a live panel, so it stays awake then.
+		if l.asleep && l.refresh == 0 {
+			l.pendingWake = true
+		}
+		l.sendRefresh()
+		l.publish()
 	}
+}
+
+func (l *loop) sendRefresh() {
+	secs := int(l.refresh / time.Second)
+	l.sendMsg(protocol.Message{Type: protocol.TypeSetRefresh, RefreshEvery: &secs})
 }
 
 // changed starts or extends the quiet period after the page drew.
@@ -532,7 +560,7 @@ func (l *loop) publish() {
 		}
 	}
 	l.o.Page.SetState(s)
-	st := Status{State: "offline", Device: l.dev, Known: l.known}
+	st := Status{State: "offline", Device: l.dev, Known: l.known, Refresh: l.refresh}
 	switch {
 	case l.asleep:
 		st.State = "asleep"

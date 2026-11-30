@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/chromedp"
+
 	"kindle-satellite/internal/protocol"
 )
 
@@ -151,4 +153,66 @@ func TestBrowserThatExits(t *testing.T) {
 		t.Fatal("started a browser that exits")
 	}
 	time.Sleep(200 * time.Millisecond)
+}
+
+// With a scale the page is smaller in CSS pixels, captures stay in screen
+// pixels and touches land where the finger was. Storage reaches only the
+// configured origin.
+func TestBrowserScaleAndStorage(t *testing.T) {
+	path := chromium(t)
+	page := `<!doctype html><script>
+window.touched = null
+addEventListener("touchstart", (e) => { touched = [e.touches[0].clientX, e.touches[0].clientY] })
+</script>`
+	home := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, page) }))
+	defer home.Close()
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, page) }))
+	defer other.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	size := image.Pt(300, 400)
+	b, err := StartBrowser(ctx, BrowserOptions{
+		Path: path, NoSandbox: os.Getenv("CI") != "", URL: home.URL, Size: size, Scale: 2,
+		Storage: map[string]string{"login": `{"token":"t"}`}, Commands: make(chan Command, 4),
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	eval := func(expr string) string {
+		t.Helper()
+		out, err := chromedp.Run(b.ctx, chromedp.Evaluate[string](expr))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if got := eval(`JSON.stringify([innerWidth, innerHeight, devicePixelRatio, localStorage.getItem("login")])`); got != `[150,200,2,"{\"token\":\"t\"}"]` {
+		t.Fatalf("page sees %s", got)
+	}
+	img, err := b.Capture()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if img.Bounds().Size() != size {
+		t.Fatalf("capture %v, want %v", img.Bounds(), size)
+	}
+	if err := b.Touch([]protocol.Point{{X: 200, Y: 300}}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := eval(`JSON.stringify(touched)`); got != `[100,150]` {
+		t.Fatalf("touch at %s, want [100,150]", got)
+	}
+	b.Touch(nil, 1)
+
+	if err := b.Navigate(ctx, other.URL); err != nil {
+		t.Fatal(err)
+	}
+	if b.URL() != other.URL {
+		t.Fatalf("URL %q", b.URL())
+	}
+	if got := eval(`String(localStorage.getItem("login"))`); got != "null" {
+		t.Fatalf("other origin got storage %s", got)
+	}
 }

@@ -7,6 +7,11 @@ page:
   # Used until the Kindle reports its screen: PW3 and PW4 are 1072x1448.
   width: 1072
   height: 1448
+  # CSS pixels to panel pixels; 2 makes the page 536x724.
+  scale: 1
+  # localStorage values for page.url's origin, each read from a file.
+  # local_storage:
+  #   myass.login: /run/secrets/myass-login
 
 browser:
   # path: /usr/bin/chromium
@@ -17,6 +22,12 @@ frames:
   max_wait: 1s
   full_refresh_every: 30
 
+kindle:
+  # 0 keeps the Kindle awake and updates the panel whenever the page
+  # changes. A longer interval lets it sleep when idle and wake this often.
+  # Home Assistant's "refresh" number overrides it.
+  refresh_every: 0s
+
 # Leave url empty to run without Home Assistant.
 mqtt:
   url: tcp://mqtt.example.org:1883
@@ -26,3 +37,8 @@ mqtt:
   discovery_prefix: homeassistant
   device_id: kindle_satellite
   device_name: Kindle
+
+# Tools for an assistant at /mcp. Leave token_file empty to turn it off.
+# RENDERER_MCP_TOKEN overrides it.
+mcp:
+  token_file: /run/secrets/mcp-token

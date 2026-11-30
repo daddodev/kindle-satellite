@@ -28,6 +28,10 @@ const (
 	TypeSetLight = "set_light" // Light is the front light in percent
 	TypeSleep    = "sleep"     // suspend now; the last frame is on the panel
 	TypeStay     = "stay"      // after a timer wake: stay awake instead of suspending again
+	// TypeSetRefresh carries RefreshEvery, sent after each hello: zero
+	// keeps the Kindle awake, more sleeps it when idle and wakes it this
+	// often.
+	TypeSetRefresh = "set_refresh"
 )
 
 // Wake says why the Kindle connected.
@@ -53,6 +57,8 @@ type Message struct {
 	Points []Point `json:"points,omitempty"`
 	Seq    uint32  `json:"seq,omitempty"`
 	Light  *int    `json:"light,omitempty"`
+	// RefreshEvery is in seconds.
+	RefreshEvery *int `json:"refresh_every,omitempty"`
 }
 
 // Device is what the Kindle reports about itself.

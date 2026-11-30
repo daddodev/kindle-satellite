@@ -13,8 +13,6 @@ touch:
   invert_y: false
 
 power:
-  # On battery, sleep after this long without a touch. 0 stays awake.
+  # On battery, sleep after this long without a touch, while the
+  # renderer's refresh interval is not 0. 0 stays awake.
   idle_sleep: 3m
-  # While asleep, wake this often to update the panel. 0 waits for the
-  # power button.
-  wake_every: 15m

@@ -47,9 +47,9 @@ type Client struct {
 	Presses     <-chan struct{}
 	PowerEvents <-chan power.Event
 
-	// IdleSleep and WakeEvery follow config.Power.
+	// IdleSleep follows config.Power. It applies only while the
+	// renderer's refresh interval is not zero.
 	IdleSleep time.Duration
-	WakeEvery time.Duration
 }
 
 type phase int
@@ -114,6 +114,10 @@ type run struct {
 	pressed time.Time
 	escape  input.Escape
 	size    image.Point
+	// refresh is the renderer's refresh interval: zero stays awake, more
+	// sleeps when idle and sets the wake alarm. Zero until the renderer
+	// says otherwise.
+	refresh time.Duration
 
 	idle, escapeAt, sleepBy, timerBy, offline, enforce1, enforce2 alarm
 }
@@ -268,8 +272,8 @@ func (r *run) powerEvent(ev power.Event, wifi chan<- struct{}) {
 		}
 		r.phase = asleep
 		r.timerBy.stop()
-		if r.WakeEvery > 0 {
-			if err := r.Power.SetAlarm(r.ctx, r.WakeEvery); err != nil {
+		if r.refresh > 0 {
+			if err := r.Power.SetAlarm(r.ctx, r.refresh); err != nil {
 				r.Log.Warn("wake alarm", "err", err)
 			}
 		}
@@ -323,6 +327,15 @@ func (r *run) linkEvent(ev linkEvent) error {
 	case protocol.TypeStay:
 		if r.phase == timerWake {
 			r.wake(false)
+		}
+	case protocol.TypeSetRefresh:
+		if m.RefreshEvery == nil {
+			return nil
+		}
+		if d := time.Duration(*m.RefreshEvery) * time.Second; d != r.refresh {
+			r.Log.Info("refresh interval", "every", d)
+			r.refresh = d
+			r.resetIdle()
 		}
 	case protocol.TypeSetLight:
 		if m.Light == nil {
@@ -416,7 +429,7 @@ func (r *run) enforce() {
 }
 
 func (r *run) resetIdle() {
-	if r.IdleSleep > 0 && !r.dev.Charging && r.phase == awake {
+	if r.IdleSleep > 0 && r.refresh > 0 && !r.dev.Charging && r.phase == awake {
 		r.idle.set(r.IdleSleep)
 	} else {
 		r.idle.stop()

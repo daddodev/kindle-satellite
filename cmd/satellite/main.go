@@ -103,9 +103,8 @@ func run() error {
 		Presses:     presses,
 		PowerEvents: events,
 		IdleSleep:   cfg.Power.IdleSleep,
-		WakeEvery:   cfg.Power.WakeEvery,
 	}
-	log.Info("starting", "renderer", cfg.Renderer.URL, "idle_sleep", cfg.Power.IdleSleep, "wake_every", cfg.Power.WakeEvery)
+	log.Info("starting", "renderer", cfg.Renderer.URL, "idle_sleep", cfg.Power.IdleSleep)
 	err = c.Run(ctx)
 	if errors.Is(err, satellite.ErrExit) || ctx.Err() != nil {
 		return nil

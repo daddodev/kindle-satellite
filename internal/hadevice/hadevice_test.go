@@ -15,6 +15,7 @@ func TestDiscovery(t *testing.T) {
 		"homeassistant/light/kindle/frontlight/config",
 		"homeassistant/button/kindle/sleep/config",
 		"homeassistant/button/kindle/wake/config",
+		"homeassistant/number/kindle/refresh/config",
 	}
 	if len(topics) != len(want) {
 		t.Fatalf("%d topics", len(topics))
