@@ -63,14 +63,15 @@ func run() error {
 
 	commands := make(chan render.Command, 16)
 	browser, err := render.StartBrowser(ctx, render.BrowserOptions{
-		Path:      cfg.Browser.Path,
-		NoSandbox: cfg.Browser.NoSandbox,
-		URL:       cfg.Page.URL,
-		Size:      image.Pt(cfg.Page.Width, cfg.Page.Height),
-		Scale:     cfg.Page.Scale,
-		Storage:   storage,
-		Commands:  commands,
-		Log:       log,
+		Path:              cfg.Browser.Path,
+		NoSandbox:         cfg.Browser.NoSandbox,
+		HostResolverRules: cfg.Browser.HostResolverRules,
+		URL:               cfg.Page.URL,
+		Size:              image.Pt(cfg.Page.Width, cfg.Page.Height),
+		Scale:             cfg.Page.Scale,
+		Storage:           storage,
+		Commands:          commands,
+		Log:               log,
 	})
 	if err != nil {
 		return err

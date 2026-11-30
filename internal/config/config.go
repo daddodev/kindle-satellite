@@ -136,6 +136,10 @@ type Browser struct {
 	// NoSandbox turns off Chromium's sandbox, which needs user namespaces
 	// that containers often do not get.
 	NoSandbox bool `yaml:"no_sandbox"`
+	// HostResolverRules is Chromium's --host-resolver-rules, such as
+	// "MAP *.example.org 192.168.1.10" for names the pod's DNS resolves
+	// to an address it cannot reach.
+	HostResolverRules string `yaml:"host_resolver_rules"`
 }
 
 type Frames struct {

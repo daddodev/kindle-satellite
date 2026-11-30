@@ -78,7 +78,9 @@ type BrowserOptions struct {
 	// NoSandbox turns off Chromium's sandbox, which needs user namespaces
 	// that containers often lack.
 	NoSandbox bool
-	URL       string
+	// HostResolverRules is passed to Chromium as --host-resolver-rules.
+	HostResolverRules string
+	URL               string
 	// Size is the screen in its own pixels; Scale is CSS pixels to those.
 	Size  image.Point
 	Scale float64
@@ -103,6 +105,9 @@ func StartBrowser(ctx context.Context, o BrowserOptions) (*Browser, error) {
 	}
 	if o.NoSandbox {
 		opts = append(opts, chromedp.NoSandbox)
+	}
+	if o.HostResolverRules != "" {
+		opts = append(opts, chromedp.Flag("host-resolver-rules", o.HostResolverRules))
 	}
 	allocCtx, cancelAlloc := chromedp.NewExecAllocator(ctx, opts...)
 	tabCtx, cancelTab := chromedp.NewContext(allocCtx)

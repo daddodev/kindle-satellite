@@ -16,6 +16,9 @@ page:
 browser:
   # path: /usr/bin/chromium
   no_sandbox: false
+  # Chromium's --host-resolver-rules, for names the container's DNS
+  # resolves to an address it cannot reach.
+  # host_resolver_rules: "MAP *.example.org 192.168.1.10"
 
 frames:
   quiet: 200ms

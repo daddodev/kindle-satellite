@@ -52,6 +52,9 @@ In the container:
   assistant to `/mcp`, probes use `/healthz`.
 - Set `browser.no_sandbox: true` unless the pod may create user
   namespaces; Chromium's sandbox needs them.
+- When the pod's DNS gives a public address for a page on the LAN, set
+  `browser.host_resolver_rules` (Chromium's `--host-resolver-rules`), such
+  as `MAP *.example.org 192.168.1.10`.
 - Set `TZ` (for example `Europe/Berlin`): the page's clock uses the
   container's time zone.
 - Put the WebSocket behind TLS (an ingress with `wss://`). The token and
