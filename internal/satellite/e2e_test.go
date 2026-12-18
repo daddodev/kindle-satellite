@@ -493,6 +493,9 @@ func TestResumeBeforeAlarmIsNotTimerWake(t *testing.T) {
 	if r.power.has("defer 1m30s") {
 		t.Fatal("treated powerd's own resume as the alarm")
 	}
+	// powerd announces its next suspend too: the alarm keeps its time.
+	r.powerd(power.ReadyToSuspend)
+	eventually(t, "alarm for the time left", func() bool { return r.power.has("alarm 1h0m0s") })
 	r.clock.Add(time.Hour)
 	r.events <- power.Resumed
 	eventually(t, "timer wake", func() bool { return r.power.has("defer 1m30s") })

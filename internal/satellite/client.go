@@ -83,6 +83,8 @@ const (
 	// alarmEarly is how much sooner than the wake alarm a resume still
 	// counts as the alarm's.
 	alarmEarly = time.Minute
+	// minAlarm is the shortest alarm set again for the time left.
+	minAlarm = 10 * time.Second
 )
 
 // alarm is a timer whose channel is nil while it is stopped, so it can sit
@@ -290,13 +292,20 @@ func (r *run) powerEvent(ev power.Event, wifi chan<- struct{}) {
 		}
 		r.phase = asleep
 		r.timerBy.stop()
-		r.alarmAt = time.Time{}
-		if r.refresh > 0 {
-			if err := r.Power.SetAlarm(r.ctx, r.refresh); err != nil {
-				r.Log.Warn("wake alarm", "err", err)
-			} else {
-				r.alarmAt = r.now().Add(r.refresh)
-			}
+		if r.refresh == 0 {
+			r.alarmAt = time.Time{}
+			return
+		}
+		// powerd announces each suspend again, also the one after its own
+		// resume: the Kindle keeps waiting for the alarm it has.
+		d := r.refresh
+		if !r.alarmAt.IsZero() {
+			d = max(r.alarmAt.Sub(r.now()), minAlarm)
+		}
+		if err := r.Power.SetAlarm(r.ctx, d); err != nil {
+			r.Log.Warn("wake alarm", "err", err)
+		} else if r.alarmAt.IsZero() {
+			r.alarmAt = r.now().Add(d)
 		}
 	}
 }
@@ -450,6 +459,8 @@ func (r *run) setPhase(p phase) {
 	r.Log.Info("power", "phase", p)
 	r.phase = p
 	r.changed = time.Now()
+	// A new sleep sets its own alarm; a wake ends the one pending.
+	r.alarmAt = time.Time{}
 	r.enforce1.set(time.Second)
 	r.enforce2.set(2500 * time.Millisecond)
 }
