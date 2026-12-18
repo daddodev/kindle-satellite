@@ -53,6 +53,8 @@ type Touch struct {
 	SwapXY  bool   `yaml:"swap_xy"`
 	InvertX bool   `yaml:"invert_x"`
 	InvertY bool   `yaml:"invert_y"`
+	// AllowZoom forwards all raw touch gestures instead of filtering zoom.
+	AllowZoom bool `yaml:"allow_zoom"`
 }
 
 type Power struct {

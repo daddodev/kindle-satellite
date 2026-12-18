@@ -197,6 +197,10 @@ Without the renderer the Kindle keeps the last frame and prints
 "Renderer non raggiungibile" at the bottom after 15 s; it reconnects on
 its own.
 
+The dashboard accepts single-finger taps and drags. Pinches and quick repeat
+taps at the same spot are filtered by default to avoid accidental zoom;
+set `touch.allow_zoom: true` in the Kindle config to forward raw gestures.
+
 ### Sleep
 
 - The power button, `kindle.sleep()`, the Home Assistant button, or

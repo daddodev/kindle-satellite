@@ -43,7 +43,9 @@ type Client struct {
 	Power      Power
 	Log        *slog.Logger
 
-	Touches     <-chan []protocol.Point
+	Touches <-chan []protocol.Point
+	// AllowZoom forwards multi-touch and double-tap gestures as-is.
+	AllowZoom   bool
 	Presses     <-chan struct{}
 	PowerEvents <-chan power.Event
 
@@ -121,6 +123,7 @@ type run struct {
 	changed time.Time
 	pressed time.Time
 	escape  input.Escape
+	touch   input.SingleTouch
 	size    image.Point
 	// refresh is the renderer's refresh interval: zero stays awake, more
 	// sleeps when idle and sets the wake alarm. Zero until the renderer
@@ -162,8 +165,13 @@ func (c *Client) Run(ctx context.Context) error {
 				continue
 			}
 			r.resetIdle()
-			r.link.Send(protocol.Message{Type: protocol.TypeTouch, Points: pts})
-			if at := r.escape.Touch(pts, time.Now()); at.IsZero() {
+			now := time.Now()
+			if r.AllowZoom {
+				r.link.Send(protocol.Message{Type: protocol.TypeTouch, Points: pts})
+			} else if points, ok := r.touch.Filter(pts, now); ok {
+				r.link.Send(protocol.Message{Type: protocol.TypeTouch, Points: points})
+			}
+			if at := r.escape.Touch(pts, now); at.IsZero() {
 				r.escapeAt.stop()
 			} else {
 				r.escapeAt.set(time.Until(at))
@@ -456,6 +464,9 @@ func (r *run) reconnect(wake protocol.Wake) {
 }
 
 func (r *run) setPhase(p phase) {
+	if p != awake {
+		r.touch = input.SingleTouch{}
+	}
 	r.Log.Info("power", "phase", p)
 	r.phase = p
 	r.changed = time.Now()

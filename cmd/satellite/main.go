@@ -100,6 +100,7 @@ func run() error {
 		Power:       powerd{},
 		Log:         log,
 		Touches:     touches,
+		AllowZoom:   cfg.Touch.AllowZoom,
 		Presses:     presses,
 		PowerEvents: events,
 		IdleSleep:   cfg.Power.IdleSleep,

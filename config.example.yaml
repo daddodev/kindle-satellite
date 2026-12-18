@@ -11,6 +11,8 @@ touch:
   swap_xy: false
   invert_x: false
   invert_y: false
+  # Pinch and double-tap zoom are filtered; single taps and drags still work.
+  allow_zoom: false
 
 power:
   # On battery, sleep after this long without a touch, while the
