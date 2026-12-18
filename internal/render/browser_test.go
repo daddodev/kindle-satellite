@@ -155,6 +155,41 @@ func TestBrowserThatExits(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 }
 
+// When the Chromium process dies, Done must close so that the renderer exits
+// and gets restarted. chromedp ends the tab's context before the tab reports
+// a detach, so watching the detach alone never fires.
+func TestBrowserDoneWhenChromiumDies(t *testing.T) {
+	path := chromium(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	b, err := StartBrowser(ctx, BrowserOptions{
+		Path: path, NoSandbox: os.Getenv("CI") != "", URL: "about:blank", Size: image.Pt(100, 100),
+		Commands: make(chan Command), Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	done := b.Done()
+	select {
+	case <-done:
+		t.Fatal("done before Chromium died")
+	default:
+	}
+	proc := chromedp.FromContext(b.ctx).Browser.Process()
+	if proc == nil {
+		t.Fatal("no Chromium process")
+	}
+	if err := proc.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("Done did not close after Chromium died")
+	}
+}
+
 // With a scale the page is smaller in CSS pixels, captures stay in screen
 // pixels and touches land where the finger was. Storage reaches only the
 // configured origin.

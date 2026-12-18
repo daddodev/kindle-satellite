@@ -298,15 +298,24 @@ func (b *Browser) signal() {
 // Changes receives after the page drew something.
 func (b *Browser) Changes() <-chan struct{} { return b.changes }
 
-// Done closes when the tab or the browser goes away.
+// Done closes when the tab or the browser goes away. When the Chromium
+// process dies, chromedp ends the tab's context first, and the detach never
+// comes, so the context counts too.
 func (b *Browser) Done() <-chan struct{} {
-	ch, err := chromedp.Detached(b.ctx)
+	done := make(chan struct{})
+	detached, err := chromedp.Detached(b.ctx)
 	if err != nil {
-		closed := make(chan struct{})
-		close(closed)
-		return closed
+		close(done)
+		return done
 	}
-	return ch
+	go func() {
+		defer close(done)
+		select {
+		case <-detached:
+		case <-b.ctx.Done():
+		}
+	}()
+	return done
 }
 
 func (b *Browser) Size() image.Point {
