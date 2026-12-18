@@ -207,6 +207,9 @@ its own.
   Kindle sets an RTC alarm for it, wakes, reconnects, takes the current
   page and a pending light change, and suspends again, unless Home
   Assistant asked it to wake. With 0 it sleeps until the power button.
+- About an hour into a suspend, powerd wakes the Kindle by itself to move
+  to suspend-to-disk. The satellite leaves that wake alone: only a resume
+  at the time of its own alarm counts as a timer wake.
 - The power button wakes it. Touch does not wake a suspended Kindle.
 
 ### Deploy over Wi-Fi

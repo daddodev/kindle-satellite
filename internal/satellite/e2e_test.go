@@ -192,7 +192,27 @@ func eventually(t *testing.T, what string, ok func() bool) {
 	}
 }
 
+// clock is a wall clock that moves only when a test says so, as across a
+// suspend.
+type clock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *clock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *clock) Add(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
 type rig struct {
+	clock    *clock
 	page     *page
 	panel    *panel
 	power    *powerd
@@ -217,6 +237,13 @@ func (r *rig) status() render.Status {
 	return r.statuses[len(r.statuses)-1]
 }
 
+// powerd sends ev and waits until the Kindle handled it: the loop takes the
+// next event, a screen saver report it ignores while asleep, only after.
+func (r *rig) powerd(ev power.Event) {
+	r.events <- ev
+	r.events <- power.ScreenSaver
+}
+
 func start(t *testing.T, idle, refresh time.Duration) *rig {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -224,7 +251,8 @@ func start(t *testing.T, idle, refresh time.Duration) *rig {
 		log = slog.New(slog.NewTextHandler(&testWriter{t}, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	}
 	r := &rig{
-		page: newPage(), panel: &panel{}, power: &powerd{}, device: &device{light: 30},
+		clock: &clock{now: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)},
+		page:  newPage(), panel: &panel{}, power: &powerd{}, device: &device{light: 30},
 		touches: make(chan []protocol.Point), presses: make(chan struct{}),
 		events: make(chan power.Event), commands: make(chan render.Command),
 	}
@@ -265,7 +293,7 @@ func start(t *testing.T, idle, refresh time.Duration) *rig {
 		URL: "ws" + strings.TrimPrefix(srv.URL, "http") + protocol.Path, Token: "secret",
 		Display: r.panel, Device: r.device, Power: r.power, Log: log,
 		Touches: r.touches, Presses: r.presses, PowerEvents: r.events,
-		IdleSleep: idle,
+		IdleSleep: idle, clock: r.clock.Now,
 	}
 	go c.Run(ctx)
 	return r
@@ -357,8 +385,9 @@ func TestIdleSleepAndTimerWake(t *testing.T) {
 	eventually(t, "idle sleep", func() bool { return r.power.has("sleep") })
 
 	// powerd suspends with an alarm, and the alarm wakes the Kindle.
-	r.events <- power.ReadyToSuspend
+	r.powerd(power.ReadyToSuspend)
 	eventually(t, "alarm", func() bool { return r.power.has("alarm 15m0s") })
+	r.clock.Add(15 * time.Minute)
 	r.events <- power.Resumed
 	eventually(t, "timer wake frame", func() bool {
 		f, n := r.panel.last()
@@ -372,7 +401,8 @@ func TestIdleSleepAndTimerWake(t *testing.T) {
 
 	// Wake asked while asleep happens at the next scheduled wake.
 	r.commands <- render.Command{Type: "wake"}
-	r.events <- power.ReadyToSuspend
+	r.powerd(power.ReadyToSuspend)
+	r.clock.Add(15 * time.Minute)
 	r.events <- power.Resumed
 	eventually(t, "stay", func() bool { return r.power.has("wake") })
 	eventually(t, "awake status", func() bool { return r.status().State == "awake" })
@@ -413,12 +443,58 @@ func TestZeroRefreshStaysAwake(t *testing.T) {
 	r.commands <- render.Command{Type: "refresh", Refresh: 20 * time.Minute}
 	eventually(t, "refresh status", func() bool { return r.status().Refresh == 20*time.Minute })
 	eventually(t, "idle sleep", func() bool { return r.power.has("sleep") })
-	r.events <- power.ReadyToSuspend
+	r.powerd(power.ReadyToSuspend)
 	eventually(t, "alarm", func() bool { return r.power.has("alarm 20m0s") })
 
 	// Back to 0 while suspended: the next timer wake stays awake.
 	r.commands <- render.Command{Type: "refresh"}
+	r.clock.Add(20 * time.Minute)
 	r.events <- power.Resumed
 	eventually(t, "stay", func() bool { return r.power.has("wake") })
 	eventually(t, "awake status", func() bool { return r.status().State == "awake" })
+}
+
+// powerd wakes the Kindle by itself about an hour into a suspend to move to
+// suspend-to-disk. That is no timer wake: the Kindle stays asleep and does
+// not hold powerd up. A press of the power button still wakes it.
+func TestPowerdOwnWakeStaysAsleep(t *testing.T) {
+	r := start(t, 0, 0)
+	eventually(t, "first frame", func() bool { _, n := r.panel.last(); return n == 1 })
+	r.presses <- struct{}{}
+	eventually(t, "sleep", func() bool { return r.power.has("sleep") })
+	r.powerd(power.ReadyToSuspend)
+	r.clock.Add(time.Hour)
+	r.powerd(power.Resumed)
+	if r.power.has("defer 1m30s") {
+		t.Fatal("deferred powerd's suspend without a wake alarm")
+	}
+	if r.power.has("wake") || r.status().State != "asleep" {
+		t.Fatalf("woke on powerd's own resume, status %q", r.status().State)
+	}
+
+	// The button resumes too, then powerd reports Active. Reports within
+	// echo of the sleep count as its echo, so wait that out.
+	time.Sleep(echo)
+	r.powerd(power.Resumed)
+	r.events <- power.Active
+	eventually(t, "button wake", func() bool { return r.power.has("wake") })
+	eventually(t, "awake status", func() bool { return r.status().State == "awake" })
+}
+
+// With an interval, a resume well before the alarm is powerd's own; the
+// alarm's resume is a timer wake.
+func TestResumeBeforeAlarmIsNotTimerWake(t *testing.T) {
+	r := start(t, 150*time.Millisecond, 2*time.Hour)
+	eventually(t, "idle sleep", func() bool { return r.power.has("sleep") })
+	r.powerd(power.ReadyToSuspend)
+	eventually(t, "alarm", func() bool { return r.power.has("alarm 2h0m0s") })
+	r.clock.Add(time.Hour)
+	r.powerd(power.Resumed)
+	if r.power.has("defer 1m30s") {
+		t.Fatal("treated powerd's own resume as the alarm")
+	}
+	r.clock.Add(time.Hour)
+	r.events <- power.Resumed
+	eventually(t, "timer wake", func() bool { return r.power.has("defer 1m30s") })
+	eventually(t, "back to sleep", func() bool { return r.power.has("defer 0s") })
 }

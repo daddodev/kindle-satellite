@@ -50,6 +50,9 @@ type Client struct {
 	// IdleSleep follows config.Power. It applies only while the
 	// renderer's refresh interval is not zero.
 	IdleSleep time.Duration
+
+	// clock is the wall clock, replaced in tests.
+	clock func() time.Time
 }
 
 type phase int
@@ -77,6 +80,9 @@ const (
 	echo = 3 * time.Second
 	// offlineAfter waits this long before saying the renderer is gone.
 	offlineAfter = 15 * time.Second
+	// alarmEarly is how much sooner than the wake alarm a resume still
+	// counts as the alarm's.
+	alarmEarly = time.Minute
 )
 
 // alarm is a timer whose channel is nil while it is stopped, so it can sit
@@ -118,6 +124,9 @@ type run struct {
 	// sleeps when idle and sets the wake alarm. Zero until the renderer
 	// says otherwise.
 	refresh time.Duration
+	// alarmAt is when the wake alarm set before the suspend goes off, on
+	// the wall clock; zero when none is set.
+	alarmAt time.Time
 
 	idle, escapeAt, sleepBy, timerBy, offline, enforce1, enforce2 alarm
 }
@@ -164,6 +173,7 @@ func (c *Client) Run(ctx context.Context) error {
 			if time.Since(r.pressed) < 2*time.Second {
 				continue
 			}
+			c.Log.Info("power button", "phase", r.phase)
 			r.pressed = time.Now()
 			switch r.phase {
 			case awake:
@@ -245,8 +255,16 @@ func (r *run) powerEvent(ev power.Event, wifi chan<- struct{}) {
 		if r.phase != asleep {
 			return
 		}
-		// A press of the power button also resumes; it reports Active
-		// right after, which turns this into a normal wake.
+		if !r.alarmDue() {
+			// powerd wakes itself about an hour into a suspend to move to
+			// suspend-to-disk, and a press of the power button resumes too
+			// (it reports Active right after, which wakes the Kindle). A
+			// timer wake here would defer powerd's suspend and turn Wi-Fi
+			// on for nothing.
+			r.Log.Info("resumed without a wake alarm; staying asleep")
+			return
+		}
+		r.alarmAt = time.Time{}
 		r.phase = timerWake
 		r.timerBy.set(timerWakeLimit)
 		if err := r.Power.DeferSuspend(r.ctx, timerWakeLimit); err != nil {
@@ -272,12 +290,29 @@ func (r *run) powerEvent(ev power.Event, wifi chan<- struct{}) {
 		}
 		r.phase = asleep
 		r.timerBy.stop()
+		r.alarmAt = time.Time{}
 		if r.refresh > 0 {
 			if err := r.Power.SetAlarm(r.ctx, r.refresh); err != nil {
 				r.Log.Warn("wake alarm", "err", err)
+			} else {
+				r.alarmAt = r.now().Add(r.refresh)
 			}
 		}
 	}
+}
+
+// alarmDue says whether the wake alarm set before the suspend has gone off.
+func (r *run) alarmDue() bool {
+	return !r.alarmAt.IsZero() && !r.now().Before(r.alarmAt.Add(-alarmEarly))
+}
+
+// now is the wall clock. Go's monotonic clock stops while the Kindle is
+// suspended, so times compared across a suspend must not carry it.
+func (r *run) now() time.Time {
+	if r.clock != nil {
+		return r.clock()
+	}
+	return time.Now().Round(0)
 }
 
 func (r *run) linkEvent(ev linkEvent) error {
